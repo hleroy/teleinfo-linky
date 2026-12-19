@@ -7,6 +7,19 @@ et ce projet adhère à la [gestion sémantique de version](https://semver.org/l
 
 ## [Non publié]
 
+## [1.3.0] - 2026-12-19
+
+### Modifié
+
+- Sous systemd, les messages sont envoyés directement à journald, sans dépendance
+  supplémentaire. Chaque message garde son niveau : `journalctl --user-unit linky -p warning`
+  n'affiche que les avertissements et les erreurs, et les outils qui lisent le journal (Loki,
+  Alloy…) reçoivent le vrai niveau. Une trace d'exception forme une seule entrée au lieu d'une
+  entrée par ligne, y compris pour une exception non interceptée. Le préfixe `INFO:`, `ERROR:`…
+  disparaît du journal, puisque le niveau est enregistré à part. Le champ `COMPOSANT` indique le
+  composant concerné (`Téléinfo`, `InfluxDB`, `Prometheus`). Si journald refuse un message, il
+  est écrit sur la sortie d'erreur comme auparavant.
+
 ## [1.2.1] - 2026-11-25
 
 ### Ajouté
@@ -115,7 +128,8 @@ Cette version s'inspire des forks de [François Charlier](https://github.com/fch
 - Version initiale : lecture de la téléinformation client (TIC) du compteur Linky, envoi vers
   InfluxDB 2.x, service systemd et tableau de bord Grafana.
 
-[Non publié]: https://github.com/hleroy/teleinfo-linky/compare/v1.2.1...HEAD
+[Non publié]: https://github.com/hleroy/teleinfo-linky/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/hleroy/teleinfo-linky/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/hleroy/teleinfo-linky/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/hleroy/teleinfo-linky/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/hleroy/teleinfo-linky/compare/v1.0.0...v1.1.0

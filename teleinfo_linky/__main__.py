@@ -8,6 +8,7 @@ import signal
 from . import __version__
 from . import config as configuration
 from .envoi import demarrer
+from .journal import GestionnaireJournald, journaliser_exceptions
 from .suivi import Suivi
 from .tic import lire_teleinfo
 
@@ -30,6 +31,19 @@ def _sortie_vers_journald():
         return False
 
 
+def _configurer_journal():
+    """Configure le logger : vers journald sous systemd, sur la sortie d'erreur sinon.
+
+    journald enregistre le niveau de chaque message comme priorité et l'horodate : le message
+    est donc envoyé seul.
+    """
+    if _sortie_vers_journald():
+        logging.basicConfig(level=logging.INFO, format='%(message)s', handlers=[GestionnaireJournald()])
+        journaliser_exceptions()
+    else:
+        logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s: %(message)s')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog='teleinfo-linky',
@@ -40,11 +54,7 @@ def main(argv=None):
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     args = parser.parse_args(argv)
 
-    # Création du logger. Sous systemd, journald horodate déjà chaque ligne.
-    format_log = '%(levelname)s: %(message)s'
-    if not _sortie_vers_journald():
-        format_log = '%(asctime)s ' + format_log
-    logging.basicConfig(level=logging.INFO, format=format_log)
+    _configurer_journal()
     logging.info(f'Démarrage de Téléinfo Linky {__version__}')
 
     # Capture élégamment une interruption par CTRL+C

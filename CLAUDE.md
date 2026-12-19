@@ -14,6 +14,7 @@ Layout:
   - `config.py`: loads and validates `config.yml` into frozen dataclasses.
   - `tic.py`: the serial port, plus pure parsing functions (`decouper_groupe`, `verifier_checksum`, `lire_trames`).
   - `envoi.py`: the generic retry loop.
+  - `journal.py`: the journald handler (native protocol).
   - `suivi.py`: frame counters shared by the threads, and the heartbeat logged every 24 hours.
   - `sorties/influxdb.py`, `sorties/prometheus.py`, `sorties/remote_write.py`: the two outputs and the remote-write encoder.
 - `linky.py`: a compatibility launcher for 1.0.0 installs, whose systemd unit runs `/usr/bin/python3 ~/linky/linky.py`.
@@ -42,7 +43,11 @@ shellcheck install.sh
 - With `debug: true`, every raw information group is logged. Messages emitted on every frame (frame received, writes) are at debug level too, so the journal stays quiet at info level.
 - Every log message starts with its component: `Téléinfo : …`, `InfluxDB : …` or `Prometheus : …` (`{sortie.nom} : …` in `envoi.py`). Word the two outputs' messages the same way (`envoi vers`, `accès refusé (HTTP x)`, `serveur indisponible (HTTP x)`, `serveur injoignable`). Configuration errors at startup keep no prefix.
 - What a user sees at info level: the startup lines, the first frame's labels (and the missing ones), each output's first successful send, `envoi rétabli` after errors, and the heartbeat. Keep it to that.
-- Log lines carry a timestamp unless stderr goes to journald, which already timestamps them. The check compares `JOURNAL_STREAM` with stderr's device:inode, because desktop sessions export `JOURNAL_STREAM` to every program they start.
+- Outside systemd, log lines go to stderr as `<timestamp> LEVEL: message`. When stderr goes to journald, `journal.GestionnaireJournald` sends each record to journald instead, over its native protocol (`/run/systemd/journal/socket`, standard library only):
+  - The check compares `JOURNAL_STREAM` with stderr's device:inode, because desktop sessions export `JOURNAL_STREAM` to every program they start.
+  - One datagram per record, with fields `MESSAGE` (just the message, without a level prefix: a traceback stays one entry), `PRIORITY` (CRITICAL 2, ERROR 3, WARNING 4, INFO 6, DEBUG 7), `SYSLOG_IDENTIFIER=teleinfo-linky`, and `COMPOSANT` when the message starts with `Téléinfo : `, `InfluxDB : ` or `Prometheus : `. Loki and Alloy derive the `level` label from `PRIORITY`.
+  - If a send fails (socket missing, datagram too large…), that record is written to stderr as `LEVEL: message`. Logging must never crash the program.
+  - `journal.journaliser_exceptions()` also routes uncaught exceptions (`sys.excepthook`, `threading.excepthook`, `SystemExit` in threads ignored) through `logging.critical`, so their traceback is one entry too.
 - `lire_trames()` takes any object with `readline()`, so the parser is tested without serial hardware (see `tests/test_tic.py`).
 - For an end-to-end run, use a `socat` pty pair with a script that writes frames.
   - A Linux pty rejects pyserial's 7E1 settings with `termios.error` (EINVAL), so wrap `termios.tcsetattr` to ignore that error during tests.
