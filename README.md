@@ -220,7 +220,15 @@ Chaque étiquette devient une métrique `linky_<étiquette en minuscules>` avec 
 | `PTEC` (texte) | `linky_ptec_info{value="HP.."}`, de valeur 1 |
 
 Différences avec InfluxDB :
-* Prometheus refuse les échantillons de plus d'une heure. Si le serveur reste injoignable plus de 50 minutes, les trames plus anciennes sont abandonnées.
+* Par défaut, Prometheus refuse les échantillons de plus d'une heure. Si le serveur reste injoignable plus de 50 minutes, les trames plus anciennes sont abandonnées. Pour conserver les trames plus longtemps (coupure d'accès à Internet, par exemple), autorisez les échantillons anciens dans la configuration de Prometheus (version 2.39 ou plus), puis rechargez-la ou redémarrez Prometheus :
+  ```yaml
+  storage:
+    tsdb:
+      out_of_order_time_window: 48h
+  ```
+  Indiquez ensuite dans `prometheus.max_age` l'âge maximal des trames à envoyer, en secondes, par exemple `86400` pour 24 heures. Gardez une marge sous la fenêtre du serveur : un seul échantillon refusé fait échouer tout l'envoi. Les trames en attente restent en mémoire, et celles qui dépassent `max_age` sont écartées. Une trame occupe de 0,5 à 1,5 Ko selon le nombre d'étiquettes (mesuré sur un PC 64 bits, un peu moins sur un Raspberry Pi) : 24 heures de trames occupent environ 50 Mo en mode historique avec 10 étiquettes, et jusqu'à 125 Mo en mode standard avec 20 étiquettes. Sur un Raspberry Pi Zero, n'allez pas au-delà de 24 heures.
+
+  Le Raspberry Pi n'a pas d'horloge sauvegardée : après une coupure de courant, il redémarre à l'heure enregistrée avant la coupure, jusqu'à ce qu'il se synchronise par NTP. Les trames reçues entre-temps sont mal datées. Avec la valeur par défaut de `max_age`, Prometheus les refuse le plus souvent ; avec une fenêtre « out of order », il les accepte et elles se mélangent aux données déjà enregistrées. InfluxDB les enregistre dans tous les cas.
 * La durée de conservation des données de Prometheus est souvent courte (15 jours par défaut). Allongez-la (`--storage.tsdb.retention.time`) pour conserver l'historique de consommation.
 
 Si le serveur n'accepte que l'IPv4 alors que le Raspberry Pi dispose d'une adresse IPv6, associez le nom du serveur à son adresse IPv4 dans `/etc/hosts`.

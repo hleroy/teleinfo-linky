@@ -251,6 +251,14 @@ def _toutes(flux, etiquettes, methode=1):
     return trames
 
 
+def test_etiquettes_partagees_entre_trames():
+    """Chaque trame réutilise la même chaîne par étiquette : moins de mémoire en attente."""
+    trame = _trame_brute(['BASE 028563823 0'])
+    premiere, seconde = _toutes(trame + trame + b'\n', ('BASE',))
+    assert premiere == seconde == {'BASE': 28563823}
+    assert next(iter(premiere)) is next(iter(seconde))
+
+
 def test_stx_mal_recu_ignore():
     """Un octet 0x02 au milieu d'une ligne (UART en cours de synchronisation) n'est pas un début
     de trame : sinon la fin de la trame en cours formerait une fausse trame vide."""

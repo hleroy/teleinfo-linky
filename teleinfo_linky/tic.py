@@ -1,6 +1,7 @@
 """Lecture de la télé-information client (TIC) sur le port série."""
 
 import logging
+import sys
 import termios
 import time
 from dataclasses import dataclass
@@ -148,7 +149,9 @@ def lire_trames(ser, etiquettes, methode_checksum, horloge=lambda: datetime.now(
                     val = separer_horodatage(val, separator)
                     # Un groupe sans valeur (DATE) ne contient que son horodatage
                     if val:
-                        valeurs[key] = convertir(key, val)
+                        # sys.intern : une seule chaîne par étiquette, au lieu d'une nouvelle
+                        # à chaque trame (mémoire des trames en attente)
+                        valeurs[sys.intern(key)] = convertir(key, val)
                 else:
                     logging.warning(f'Téléinfo : somme de contrôle erronée pour {key}')
 

@@ -21,13 +21,15 @@ class ErreurDefinitive(Exception):
 
 
 class FileBornee(queue.Queue):
-    """File qui écarte ses éléments les plus anciens au-delà de taille_max (0 : illimitée).
+    """File qui écarte ses éléments les plus anciens au-delà de taille_max (0 : illimitée), ainsi
+    que ceux pour lesquels perimee(élément) est vrai, s'il est fourni.
 
     put() ne bloque jamais : la lecture du port série ne doit pas attendre une sortie.
     """
 
-    def __init__(self, taille_max=0):
+    def __init__(self, taille_max=0, perimee=None):
         self.taille_max = taille_max
+        self.perimee = perimee
         # Nombre de trames écartées depuis la création de la file
         self.ecartees = 0
         super().__init__()
@@ -41,6 +43,11 @@ class FileBornee(queue.Queue):
             self.unfinished_tasks -= 1
             self.ecartees += 1
         self.queue.append(item)
+        # Les éléments arrivent dans l'ordre : seuls les premiers peuvent être périmés
+        while self.perimee and len(self.queue) > 1 and self.perimee(self.queue[0]):
+            self.queue.popleft()
+            self.unfinished_tasks -= 1
+            self.ecartees += 1
 
 
 def recuperer_lot(file, taille_max, intervalle=0, attendre=time.sleep):
@@ -95,8 +102,15 @@ def boucle_envoi(sortie, file, suivi):
     la sortie la refuse définitivement."""
     logging.debug(f'Thread d\'envoi vers {sortie.nom} démarré')
     premier = True
+    ecartees_signalees = 0
     while True:
         lot = recuperer_lot(file, sortie.taille_max_lot, sortie.intervalle)
+        # Trames écartées par la file pendant que l'envoi était bloqué
+        ecartees = file.ecartees
+        if ecartees > ecartees_signalees:
+            logging.warning(f'{sortie.nom} : {_nombre(ecartees - ecartees_signalees, "trame", "écartée")} '
+                            'de la file d\'attente (trop anciennes ou file pleine)')
+            ecartees_signalees = ecartees
         ecrites = envoyer(sortie, lot, signaler_retablissement=not premier)
         suivi.trames_envoyees(sortie.nom, ecrites)
         if ecrites < len(lot):
@@ -111,7 +125,7 @@ def boucle_envoi(sortie, file, suivi):
 
 def demarrer(sortie, suivi):
     """Démarre le thread d'envoi d'une sortie et renvoie la file qui l'alimente."""
-    file = FileBornee(sortie.taille_max_file)
+    file = FileBornee(sortie.taille_max_file, getattr(sortie, 'perimee', None))
     suivi.ajouter_sortie(sortie.nom, file)
     logging.debug(f'Démarrage du thread d\'envoi vers {sortie.nom}')
     thread = threading.Thread(target=boucle_envoi, args=(sortie, file, suivi), name=sortie.nom, daemon=True)

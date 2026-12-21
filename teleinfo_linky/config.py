@@ -1,6 +1,7 @@
 """Lecture et validation du fichier de configuration config.yml."""
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -9,6 +10,12 @@ import yaml
 DEFAULT_KEYS = ('ISOUSC', 'BASE', 'IINST',)
 DEFAULT_CHECKSUM_METHOD = 1
 DEFAULT_PUSH_INTERVAL = 10
+# Au-delà, time.sleep() peut échouer (OverflowError), et les trames attendraient trop longtemps
+MAX_PUSH_INTERVAL = 3600
+# Sans fenêtre « out of order », Prometheus refuse les échantillons de plus d'une heure (par
+# rapport au plus récent qu'il a reçu). La marge de 10 minutes couvre le décalage d'horloge et la
+# durée de l'envoi.
+DEFAULT_MAX_AGE = 3000
 
 
 @dataclass(frozen=True)
@@ -25,6 +32,7 @@ class ConfigPrometheus:
     username: Optional[str]
     password: Optional[str]
     push_interval: float
+    max_age: float = DEFAULT_MAX_AGE   # Âge maximal des trames envoyées, en secondes
 
 
 @dataclass(frozen=True)
@@ -37,6 +45,12 @@ class Config:
     stty_port: str
     influxdb: Optional[ConfigInfluxDB]        # None si l'envoi vers InfluxDB est désactivé
     prometheus: Optional[ConfigPrometheus]    # None si l'envoi vers Prometheus est désactivé
+
+
+def _secondes_valides(valeur):
+    """Nombre de secondes positif et fini : YAML lit .inf et .nan comme des nombres."""
+    return (isinstance(valeur, (int, float)) and not isinstance(valeur, bool)
+            and math.isfinite(valeur) and valeur > 0)
 
 
 def lire_fichier(chemin):
@@ -84,14 +98,25 @@ def analyser(cfg):
         config_prometheus = None
         if prometheus.get('send_data', False):
             push_interval = prometheus.get('push_interval', DEFAULT_PUSH_INTERVAL)
-            if isinstance(push_interval, bool) or not isinstance(push_interval, (int, float)) or push_interval <= 0:
-                logging.error('Erreur : prometheus.push_interval doit être un nombre de secondes positif')
+            if not _secondes_valides(push_interval) or push_interval > MAX_PUSH_INTERVAL:
+                logging.error('Erreur : prometheus.push_interval doit être un nombre de secondes positif, '
+                              f'au plus {MAX_PUSH_INTERVAL}')
+                raise SystemExit(1)
+            max_age = prometheus.get('max_age', DEFAULT_MAX_AGE)
+            if not _secondes_valides(max_age):
+                logging.error('Erreur : prometheus.max_age doit être un nombre de secondes positif')
+                raise SystemExit(1)
+            if max_age <= push_interval:
+                logging.error(f'Erreur : prometheus.max_age ({max_age} secondes'
+                              f'{" par défaut" if "max_age" not in prometheus else ""}) doit être '
+                              f'supérieur à prometheus.push_interval ({push_interval} secondes)')
                 raise SystemExit(1)
             config_prometheus = ConfigPrometheus(
                 url=prometheus['url'],
                 username=prometheus.get('username'),
                 password=prometheus.get('password'),
                 push_interval=push_interval,
+                max_age=max_age,
             )
 
         return Config(

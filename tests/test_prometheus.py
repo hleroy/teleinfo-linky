@@ -1,13 +1,15 @@
 import http.server
+import logging
+import sys
 import threading
 from datetime import datetime, timedelta, timezone
 
 import cramjam
 import pytest
 
-from teleinfo_linky.config import ConfigPrometheus
+from teleinfo_linky.config import DEFAULT_MAX_AGE, ConfigPrometheus
 from teleinfo_linky.envoi import ErreurDefinitive, ErreurTemporaire
-from teleinfo_linky.sorties.prometheus import AGE_MAX, SortiePrometheus
+from teleinfo_linky.sorties.prometheus import SortiePrometheus, duree
 from teleinfo_linky.tic import Trame
 
 from test_remote_write import _decoder_write_request
@@ -49,8 +51,9 @@ def serveur():
     s.httpd.shutdown()
 
 
-def _sortie(url, username='linky', password='secret', location='Paris'):
-    config = ConfigPrometheus(url=url, username=username, password=password, push_interval=10)
+def _sortie(url, username='linky', password='secret', location='Paris', max_age=DEFAULT_MAX_AGE):
+    config = ConfigPrometheus(url=url, username=username, password=password, push_interval=10,
+                              max_age=max_age)
     return SortiePrometheus(config, location, horloge=lambda: MAINTENANT.timestamp())
 
 
@@ -157,17 +160,71 @@ def test_etiquette_textuelle_metrique_info(serveur):
 
 
 def test_age_max_limite(serveur):
-    """Une trame d'exactement AGE_MAX secondes est envoyée, une seconde de plus et elle est écartée."""
-    limite = Trame(MAINTENANT - timedelta(seconds=AGE_MAX), {'BASE': 1})
-    trop_vieille = Trame(MAINTENANT - timedelta(seconds=AGE_MAX + 1), {'BASE': 1})
+    """Une trame d'exactement max_age secondes est envoyée, une seconde de plus et elle est écartée."""
+    limite = Trame(MAINTENANT - timedelta(seconds=DEFAULT_MAX_AGE), {'BASE': 1})
+    trop_vieille = Trame(MAINTENANT - timedelta(seconds=DEFAULT_MAX_AGE + 1), {'BASE': 1})
     _sortie(serveur.url).ecrire([trop_vieille])
     assert serveur.requetes == []
     _sortie(serveur.url).ecrire([limite])
     assert len(serveur.requetes) == 1
 
 
-def test_age_max_avec_marge():
-    # Prometheus refuse les échantillons de plus d'une heure : une marge est nécessaire
-    assert AGE_MAX <= 3000
-    # La file contient toujours au moins AGE_MAX secondes de trames, même à 2 trames par seconde
-    assert SortiePrometheus.taille_max_file >= 2 * AGE_MAX
+def test_age_max_par_defaut_avec_marge():
+    # Sans fenêtre « out of order », Prometheus refuse les échantillons de plus d'une heure : une
+    # marge est nécessaire
+    assert DEFAULT_MAX_AGE <= 3000
+    # La file contient toujours au moins max_age secondes de trames, même à 2 trames par seconde
+    assert _sortie('http://x').taille_max_file >= 2 * DEFAULT_MAX_AGE
+
+
+def test_age_max_configure(serveur, caplog):
+    """Avec une fenêtre « out of order » sur le serveur, des trames plus anciennes sont envoyées."""
+    caplog.set_level(logging.INFO)
+    sortie = _sortie(serveur.url, max_age=86400)
+    assert sortie.taille_max_file == 2 * 86400
+    assert 'trames gardées 24 heures au plus' in caplog.text
+    limite = Trame(MAINTENANT - timedelta(seconds=86400), {'BASE': 2})
+    trop_vieille = Trame(MAINTENANT - timedelta(seconds=86401), {'BASE': 1})
+    assert sortie.ecrire([trop_vieille, limite]) == 1
+    assert len(serveur.requetes) == 1
+    series = _decoder_write_request(bytes(cramjam.snappy.decompress_raw(serveur.requetes[0][2])))
+    ms = int((MAINTENANT - timedelta(seconds=86400)).timestamp() * 1000)
+    assert [samples for _, samples in series] == [[(2.0, ms)]]
+    assert 'Prometheus : 1 trame(s) de plus de 24 heures ignorée(s)' in caplog.text
+
+
+def test_perimee():
+    sortie = _sortie('http://x', max_age=86400)
+    assert not sortie.perimee(Trame(MAINTENANT - timedelta(seconds=86400), {'BASE': 1}))
+    assert sortie.perimee(Trame(MAINTENANT - timedelta(seconds=86401), {'BASE': 1}))
+
+
+def test_file_de_la_sortie_ecarte_les_trames_perimees():
+    from teleinfo_linky.envoi import FileBornee
+    sortie = _sortie('http://x', max_age=3600)
+    file = FileBornee(sortie.taille_max_file, sortie.perimee)
+    for heures in (3, 2, 0.5, 0):
+        file.put_nowait(Trame(MAINTENANT - timedelta(hours=heures), {'BASE': 1}))
+    assert file.qsize() == 2 and file.ecartees == 2
+
+
+@pytest.mark.parametrize('max_age, conseil', [(86400, True), (DEFAULT_MAX_AGE, False)])
+def test_conseil_si_fenetre_du_serveur_trop_courte(serveur, max_age, conseil):
+    """Avec un max_age relevé, un refus « out of bounds » renvoie à la fenêtre du serveur."""
+    serveur.code = 400
+    with pytest.raises(ErreurDefinitive) as exc:
+        _sortie(serveur.url, max_age=max_age).ecrire(_trames())
+    assert ('out_of_order_time_window' in str(exc.value)) is conseil
+
+
+@pytest.mark.parametrize('age', [0.1, 1e308])
+def test_taille_de_file_toujours_bornee(age):
+    assert 1 <= _sortie('http://x', max_age=age).taille_max_file <= sys.maxsize
+
+
+def test_duree():
+    assert duree(3000) == '50 minutes'
+    assert duree(3000.0) == '50 minutes'
+    assert duree(86400) == '24 heures'
+    assert duree(5400) == '90 minutes'
+    assert duree(90) == '90 secondes'

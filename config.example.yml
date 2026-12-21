@@ -25,6 +25,9 @@ prometheus:
   username:                    # Authentification Basic, facultative
   password:
   push_interval: 10            # Secondes entre deux envois
+  max_age: 3000                # Âge maximal des trames envoyées, en secondes (50 minutes). Ne
+                               # l'augmentez que si Prometheus a une fenêtre « out of order »
+                               # plus grande (voir le README)
 
 # Liste des étiquettes transmises par la Téléinfo Client (TIC) en mode historique. OPTARIF, PTEC,
 # DEMAIN et HHPHC sont des textes, les autres des nombres.

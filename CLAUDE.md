@@ -60,6 +60,7 @@ shellcheck install.sh
 - **Main thread** (`tic.lire_teleinfo`):
   - opens the serial port in 7E1, at 1200 baud if `linky.legacy_mode` is true (historique) and 9600 otherwise (standard);
   - waits for a line that **ends** with STX + LF (a real STX is always followed by the first group's LF; a stray `0x02` in a line is a garbled byte read while the UART syncs, which used to produce a fake empty first frame), then reads one information group per line;
+  - interns each retained label (`sys.intern`), so queued frames share one string per label;
   - strips only CR, LF, ETX and STX from each line. Never use a bare `rstrip()`: the checksum can be a space;
   - detects the separator (SP or HT) from the second-to-last character, and keeps the value of labels that are in `linky.keys` and whose checksum passes: a string with padding spaces stripped for labels in `ETIQUETTES_TEXTE`, `int()` otherwise;
   - in standard mode, a timestamped group (label HT date HT value HT checksum) is checksummed whole, then `separer_horodatage` drops the date. `DATE` has no value and is skipped;
@@ -69,7 +70,8 @@ shellcheck install.sh
 - **Output threads** (`envoi.boucle_envoi`): one per enabled output.
   - An output's `ecrire(lot)` returns the number of frames written (Prometheus leaves out frames that are too old), or raises `ErreurTemporaire` (the batch is retried with backoff of 2^x s, capped at 2^10) or `ErreurDefinitive` (the batch is dropped).
   - Any unexpected exception is treated as temporary.
-  - Each queue is an `envoi.FileBornee` whose size is the output's `taille_max_file` (0 means unbounded). When full, it drops the oldest frame and counts it in `ecartees`, so `put()` never blocks the serial loop.
+  - Each queue is an `envoi.FileBornee` whose size is the output's `taille_max_file` (0 means unbounded). When full, it drops the oldest frame and counts it in `ecartees`, so `put()` never blocks the serial loop. If the output has a `perimee(trame)` method (Prometheus), the queue also drops stale frames from its head on each `put()`, always keeping the newest one.
+  - When `ecartees` has grown since the last batch, `boucle_envoi` logs one warning (`… trames écartées de la file d'attente (trop anciennes ou file pleine)`) as sending resumes.
   - The first successful batch is logged once (`premier envoi réussi`), and a success after errors is logged as `envoi rétabli`.
 - **Heartbeat** (`suivi.Suivi`, a daemon thread): it counts the frames received, and the frames sent and lost by each output. Lost frames are the ones abandoned on a definitive error, dropped by `FileBornee`, or too old for Prometheus.
   - After 60 s, it warns if no frame has arrived yet.
@@ -90,7 +92,8 @@ shellcheck install.sh
   - `location` is converted to a string (`None` becomes an empty label), because YAML reads a postcode as an integer;
   - redirects are not followed (urllib would turn the POST into a GET). Network errors, 3xx, 5xx, 429, 401 and 403 are temporary;
   - other 4xx responses are definitive (out-of-order or too-old samples). A single rejected sample can make Prometheus reject the whole request;
-  - frames older than `AGE_MAX` (50 min, a 10 min margin under Prometheus' 1 h limit) are dropped before sending, and the queue holds at most `2 * AGE_MAX` frames.
+  - frames older than `prometheus.max_age` seconds (`DEFAULT_MAX_AGE` = 3000, 50 min: a 10 min margin under Prometheus' 1 h limit without an out-of-order window) are dropped by the queue (`perimee`) and again before sending. The queue's `2 * max_age` frame bound is only a safety cap. Raising `max_age` only works if the server's `storage.tsdb.out_of_order_time_window` (Prometheus ≥ 2.39) is larger; on an `out of bounds`/`too old` 400 with a raised `max_age`, the error message points to it.
+  - `max_age` must be greater than `push_interval`, which is capped at `MAX_PUSH_INTERVAL` (3600 s, since a huge `time.sleep()` raises `OverflowError`). Both reject `.inf`/`.nan`.
 - **Checksum** (`verifier_checksum`):
   - method 1 sums label + separator + value;
   - method 2 also includes the trailing separator;

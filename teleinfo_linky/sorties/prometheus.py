@@ -13,25 +13,32 @@ import base64
 import http.client
 import logging
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
 from collections import OrderedDict
 
 from .. import __version__
+from ..config import DEFAULT_MAX_AGE
 from ..envoi import ErreurDefinitive, ErreurTemporaire
+from ..suivi import _duree, _nombre
 from .remote_write import compresser_snappy, encoder_write_request
 
 JOB = 'linky'
 PREFIXE = 'linky_'
 TIMEOUT = 10
 
-# Sans fenêtre « out of order », Prometheus refuse les échantillons de plus d'une heure (par
-# rapport au plus récent qu'il a reçu), et un seul échantillon refusé peut faire échouer toute la
-# requête. La marge de 10 minutes couvre le décalage d'horloge et la durée de l'envoi.
-AGE_MAX = 3000
-
 CARACTERES_INTERDITS = re.compile(r'[^a-zA-Z0-9_:]')
+
+
+def duree(secondes):
+    """Durée lisible : 24 heures, 50 minutes ou 90 secondes."""
+    if secondes == int(secondes):
+        secondes = int(secondes)
+    if secondes % 3600 and secondes % 60 == 0:
+        return _nombre(secondes // 60, 'minute')
+    return _duree(secondes)
 
 
 def nom_metrique(etiquette, texte=False):
@@ -53,14 +60,18 @@ _ouvrir_sans_redirection = urllib.request.build_opener(_SansRedirection).open
 class SortiePrometheus:
     nom = 'Prometheus'
     taille_max_lot = 2000
-    # Trames conservées au plus en mémoire : même à deux trames par seconde, la file contient
-    # plus de AGE_MAX secondes de trames. Les plus anciennes, que Prometheus refuserait, sont
-    # écartées lorsque le serveur reste longtemps injoignable.
-    taille_max_file = 2 * AGE_MAX
 
     def __init__(self, config, location, ouvrir=_ouvrir_sans_redirection, horloge=time.time):
         self.url = config.url
         self.intervalle = config.push_interval
+        # Au-delà de max_age, Prometheus refuserait les échantillons (une heure sans fenêtre
+        # « out of order »), et un seul échantillon refusé peut faire échouer toute la requête.
+        self.age_max = config.max_age
+        # La file écarte les trames de plus de max_age secondes (perimee). Sa taille ne sert que de
+        # garde-fou : même à deux trames par seconde, elle contient plus de max_age secondes de
+        # trames. Au moins 1 (0 rendrait la file illimitée), au plus sys.maxsize (2 * 1e308 est
+        # infini).
+        self.taille_max_file = max(1, int(min(2 * self.age_max, sys.maxsize)))
         # Un lieu numérique (code postal) ou vide est accepté, comme avec InfluxDB
         self.location = '' if location is None else str(location)
         self._ouvrir = ouvrir
@@ -74,7 +85,12 @@ class SortiePrometheus:
         if config.username:
             identifiants = f'{config.username}:{config.password or ""}'.encode('utf-8')
             self._entetes['Authorization'] = 'Basic ' + base64.b64encode(identifiants).decode('ascii')
-        logging.info(f'Prometheus : envoi vers {self.url}, toutes les {self.intervalle} secondes')
+        logging.info(f'Prometheus : envoi vers {self.url}, toutes les {self.intervalle} secondes, '
+                     f'trames gardées {duree(self.age_max)} au plus')
+
+    def perimee(self, trame):
+        """Vrai si la trame est trop ancienne pour être envoyée."""
+        return self._horloge() - trame.horodatage.timestamp() > self.age_max
 
     def series(self, trames):
         """Regroupe les valeurs des trames en séries remote write.
@@ -110,10 +126,12 @@ class SortiePrometheus:
         refusés car trop anciens ou dans le désordre.
         """
         maintenant = self._horloge()
-        recentes = [t for t in trames if maintenant - t.horodatage.timestamp() <= AGE_MAX]
+        recentes = [t for t in trames if maintenant - t.horodatage.timestamp() <= self.age_max]
+        # Rare : la file écarte déjà les trames trop anciennes, sauf celles qui ont vieilli pendant
+        # l'attente ou les essais
         if len(recentes) < len(trames):
-            logging.warning(f'Prometheus : {len(trames) - len(recentes)} trame(s) de plus de {AGE_MAX // 60} '
-                            'minutes ignorée(s) : Prometheus les refuserait')
+            logging.warning(f'Prometheus : {len(trames) - len(recentes)} trame(s) de plus de {duree(self.age_max)} '
+                            'ignorée(s) : Prometheus les refuserait')
         if not recentes:
             return 0
 
@@ -138,6 +156,9 @@ class SortiePrometheus:
             if exc.code == 429 or exc.code >= 500:
                 logging.error(f'Prometheus : serveur indisponible (HTTP {exc.code}){suite}')
                 raise ErreurTemporaire() from exc
+            if self.age_max > DEFAULT_MAX_AGE and ('out of bounds' in detail or 'too old' in detail):
+                suite += (' : prometheus.max_age doit rester inférieur à '
+                          'storage.tsdb.out_of_order_time_window sur le serveur')
             raise ErreurDefinitive(f'HTTP {exc.code}{suite}') from exc
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             logging.error(f'Prometheus : serveur injoignable : {exc}')

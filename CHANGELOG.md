@@ -7,6 +7,34 @@ et ce projet adhère à la [gestion sémantique de version](https://semver.org/l
 
 ## [Non publié]
 
+## [1.3.1] - 2026-12-21
+
+### Ajouté
+
+- Nouvelle option `prometheus.max_age` : âge maximal des trames envoyées vers Prometheus, en
+  secondes (3000 par défaut, soit 50 minutes, comme auparavant). Si Prometheus accepte les
+  échantillons anciens (`storage.tsdb.out_of_order_time_window`), les trames conservées pendant
+  une longue coupure d'accès à Internet sont envoyées au lieu d'être abandonnées après
+  50 minutes. Le message de démarrage indique cette durée.
+- Avertissement lorsque des trames ont été écartées de la file d'attente pendant une coupure,
+  au moment où l'envoi reprend.
+- Si Prometheus refuse des échantillons trop anciens alors que `prometheus.max_age` a été
+  relevé, le message renvoie à la fenêtre `out_of_order_time_window` du serveur.
+
+### Modifié
+
+- Les trames en attente occupent moins de mémoire : le nom de chaque étiquette n'est plus
+  dupliqué dans chaque trame.
+- La file d'attente de Prometheus écarte les trames trop anciennes à l'arrivée de chaque
+  nouvelle trame, au lieu de les garder en mémoire jusqu'à l'envoi.
+- `prometheus.max_age` doit être supérieur à `prometheus.push_interval`, et `push_interval` ne
+  peut pas dépasser 3600 secondes.
+
+### Corrigé
+
+- `prometheus.push_interval` refuse les valeurs infinies ou indéfinies (`.inf`, `.nan`), qui
+  arrêtaient l'envoi vers Prometheus.
+
 ## [1.3.0] - 2026-12-19
 
 ### Modifié
@@ -128,7 +156,8 @@ Cette version s'inspire des forks de [François Charlier](https://github.com/fch
 - Version initiale : lecture de la téléinformation client (TIC) du compteur Linky, envoi vers
   InfluxDB 2.x, service systemd et tableau de bord Grafana.
 
-[Non publié]: https://github.com/hleroy/teleinfo-linky/compare/v1.3.0...HEAD
+[Non publié]: https://github.com/hleroy/teleinfo-linky/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/hleroy/teleinfo-linky/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/hleroy/teleinfo-linky/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/hleroy/teleinfo-linky/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/hleroy/teleinfo-linky/compare/v1.1.0...v1.2.0
